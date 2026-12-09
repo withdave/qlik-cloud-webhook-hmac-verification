@@ -18,14 +18,20 @@ jobs:
 
       - name: Extract webhook data
         id: webhook
+        env:
+          # Passed via env rather than pasted into the script, so quotes in the payload can't break or inject into the shell.
+          PAYLOAD: ${{ toJson(github.event.client_payload) }}
         run: |
-          PAYLOAD='${{ toJson(github.event.client_payload) }}'
-          
           # Extract data.id from the webhook body (automation run id)
           ID=$(echo "$PAYLOAD" | jq -r '.body.data.id // empty')
           if [ -z "$ID" ]; then
             echo "Error: No data.id found in webhook payload"
             echo "$PAYLOAD" | jq '.'
+            exit 1
+          fi
+          # The ID becomes a branch name in later steps, so only allow plain ID characters.
+          if ! [[ "$ID" =~ ^[A-Za-z0-9_-]+$ ]]; then
+            echo "Error: data.id contains unexpected characters"
             exit 1
           fi
           echo "id=$ID" >> $GITHUB_OUTPUT
@@ -38,8 +44,9 @@ jobs:
 
       - name: Check if branch exists
         id: check-branch
+        env:
+          BRANCH_NAME: ${{ steps.webhook.outputs.id }}
         run: |
-          BRANCH_NAME="${{ steps.webhook.outputs.id }}"
           echo "Checking for branch: $BRANCH_NAME"
           
           if git ls-remote --heads origin "$BRANCH_NAME" | grep -q "$BRANCH_NAME"; then
@@ -52,8 +59,9 @@ jobs:
 
       - name: Delete branch if it exists
         if: steps.check-branch.outputs.exists == 'true'
+        env:
+          BRANCH_NAME: ${{ steps.webhook.outputs.id }}
         run: |
-          BRANCH_NAME="${{ steps.webhook.outputs.id }}"
           echo "Deleting branch: $BRANCH_NAME"
           
           # Delete local branch if it exists
@@ -88,7 +96,9 @@ jobs:
 
       - name: Fail if branch not found
         if: steps.check-branch.outputs.exists != 'true'
+        env:
+          BRANCH_NAME: ${{ steps.webhook.outputs.id }}
         run: |
-          echo "❌ Branch '${{ steps.webhook.outputs.id }}' was not found in the repository"
+          echo "❌ Branch '$BRANCH_NAME' was not found in the repository"
           exit 1
 
