@@ -166,6 +166,67 @@ describe('Qlik Cloud Webhook Worker', () => {
 			const body = await response.json() as { verified: boolean };
 			expect(body.verified).toBe(false);
 		});
+
+		describe('signature comparison', () => {
+			const payloadString = JSON.stringify(createValidPayload());
+			const envWithoutGitHub = { QLIK_WEBHOOK_SECRET: testSecret } as Env;
+
+			async function send(signature: string, body = payloadString): Promise<Response> {
+				const request = new IncomingRequest('https://example.com/webhook', {
+					method: 'POST',
+					headers: { 'Content-Type': 'application/json', 'qlik-signature': signature },
+					body,
+				});
+				const ctx = createExecutionContext();
+				const response = await worker.fetch(request, envWithoutGitHub, ctx);
+				await waitOnExecutionContext(ctx);
+				return response;
+			}
+
+			const flip = (hex: string, index: number) =>
+				hex.slice(0, index) + (hex[index] === '0' ? '1' : '0') + hex.slice(index + 1);
+
+			it('accepts a valid signature', async () => {
+				const response = await send(await computeHMAC(payloadString, testSecret));
+				expect(response.status).toBe(200);
+			});
+
+			it('matches a fixed HMAC-SHA256 test vector', async () => {
+				// printf '{}' | openssl dgst -sha256 -hmac test-secret-key
+				const response = await send('34493e5da10e07b1cbf5cf605555c900d674983b1766f53c8edce70940259801', '{}');
+				// The signature passes, so the request gets as far as payload validation
+				expect(response.status).toBe(400);
+				expect(((await response.json()) as { verified: boolean }).verified).toBe(true);
+			});
+
+			it.each([0, 31, 63])('rejects a signature altered at character %i', async (index) => {
+				const response = await send(flip(await computeHMAC(payloadString, testSecret), index));
+				expect(response.status).toBe(401);
+			});
+
+			it('rejects a valid signature when the payload is altered', async () => {
+				const signature = await computeHMAC(payloadString, testSecret);
+				const response = await send(signature, payloadString.replace('12345', '12346'));
+				expect(response.status).toBe(401);
+			});
+
+			it('rejects an empty signature as missing', async () => {
+				expect((await send('')).status).toBe(400);
+			});
+
+			it.each<[string, (valid: string) => string]>([
+				['too short', (s) => s.slice(0, 62)],
+				['odd length', (s) => s.slice(0, 63)],
+				['too long', (s) => s + '00'],
+				['not hex', (s) => 'zz' + s.slice(2)],
+				['partly hex', (s) => s.slice(0, 62) + '0g'],
+				['prefixed', (s) => 'sha256=' + s],
+				['upper case', (s) => s.toUpperCase()],
+			])('rejects a malformed signature: %s', async (_name, malform) => {
+				const response = await send(malform(await computeHMAC(payloadString, testSecret)));
+				expect(response.status).toBe(401);
+			});
+		});
 	});
 
 	describe('GitHub Actions forwarding', () => {

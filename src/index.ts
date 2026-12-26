@@ -211,6 +211,20 @@ export default {
 } satisfies ExportedHandler<Env>;
 
 /**
+ * Decode a hex encoded SHA-256 signature. Returns null unless it is exactly 64 lowercase hex characters.
+ */
+function decodeSignature(signature: string): Uint8Array<ArrayBuffer> | null {
+	if (!/^[0-9a-f]{64}$/.test(signature)) {
+		return null;
+	}
+	const bytes = new Uint8Array(32);
+	for (let i = 0; i < bytes.length; i++) {
+		bytes[i] = parseInt(signature.slice(i * 2, i * 2 + 2), 16);
+	}
+	return bytes;
+}
+
+/**
  * Verify HMAC-SHA256 signature
  */
 async function verifyHMAC(
@@ -219,29 +233,23 @@ async function verifyHMAC(
 	secret: string
 ): Promise<boolean> {
 	try {
+		const signatureBytes = decodeSignature(signature);
+		if (!signatureBytes) {
+			return false;
+		}
+
 		// Import the secret key
 		const key = await crypto.subtle.importKey(
 			'raw',
 			new TextEncoder().encode(secret),
 			{ name: 'HMAC', hash: 'SHA-256' },
 			false,
-			['sign']
+			['verify']
 		);
 
-		// Compute HMAC
-		const computedSignature = await crypto.subtle.sign(
-			'HMAC',
-			key,
-			payload
-		);
-
-		// Convert to hex string
-		const computedHex = Array.from(new Uint8Array(computedSignature))
-			.map(b => b.toString(16).padStart(2, '0'))
-			.join('');
-
-		// Compare signatures (constant-time comparison)
-		return computedHex === signature;
+		// Recompute the HMAC and compare it with the signature in constant time.
+		// Do not replace this with === on strings, which can leak where the first difference is.
+		return await crypto.subtle.verify('HMAC', key, signatureBytes, payload);
 	} catch (error) {
 		console.error('Error verifying HMAC:', error);
 		return false;

@@ -144,11 +144,11 @@ The worker accepts POST requests at `/webhook` with the following:
 
 1. Qlik Cloud sends a POST request to the worker's `/webhook` endpoint
 2. The worker extracts the `qlik-signature` header and the raw request body
-3. It computes an HMAC-SHA256 signature using the secret key
-4. If signatures match, the webhook is verified as authentic
+3. It checks the HMAC-SHA256 signature with the secret key, using a constant time comparison
+4. If the signature is valid, the webhook is verified as authentic
 5. The worker triggers a GitHub Actions workflow via `repository_dispatch` API
 6. The GitHub Action receives the webhook payload and verification status
-7. The action checks for a branch matching the `id` from the webhook body
+7. The action checks for a branch matching the `data.id` from the webhook body
 8. If the branch exists, it's deleted; if not, the workflow fails
 9. The worker returns a success response
 
@@ -157,6 +157,7 @@ The worker accepts POST requests at `/webhook` with the following:
 - HMAC verification ensures webhooks are authentic and haven't been tampered with
 - Secrets are stored securely using Cloudflare Workers secrets
 - The raw request body is used for signature verification to prevent tampering
+- The workflow logs the full payload on purpose, for a demo tenant; if you reuse it with another tenant, log only what you need
 
 ## Testing
 
@@ -213,12 +214,12 @@ The test solution verifies the entire webhook flow by:
 3. Configure the GitHub Connector block to:
    - **Action**: Create Branch
    - **Repository**: Select this repository (or enter `owner/repo`)
-   - **Branch Name**: Use a dynamic value that will be unique (e.g., use the automation ID or a timestamp)
+   - **Branch Name**: Use a dynamic value that will be unique (use the automation run ID, a lowercase UUID; the workflow rejects any other name)
    - **Base Branch**: `main` (or your default branch)
 
-4. **Important**: The branch name should match the `id` field that will be in the webhook payload when the automation finishes. You may need to:
+4. **Important**: The branch name should match the `data.id` field that will be in the webhook payload when the automation finishes. You may need to:
    - Store the branch name/ID in a variable
-   - Ensure the webhook payload includes this ID in the `id` field
+   - Ensure the webhook payload includes this ID in the `data.id` field
 
 5. Save and activate the automation
 
@@ -246,7 +247,7 @@ The test solution verifies the entire webhook flow by:
 
 1. **GitHub Action** is triggered:
    - Receives the webhook payload via `repository_dispatch`
-   - Extracts the `id` field from the webhook body
+   - Extracts the `data.id` field from the webhook body
    - Checks if a branch with that name exists in the repository
 
 2. **Branch Verification**:
@@ -260,40 +261,43 @@ The test solution verifies the entire webhook flow by:
 
 #### Successful Test
 
-1. Automation creates branch (e.g., `automation-12345`)
-2. Webhook sent to Cloudflare Worker with `id: "automation-12345"`
+1. Automation creates branch (e.g., `3f2b8c1e-5d47-4a90-b6e2-9c0d1f7a8e35`)
+2. Webhook sent to Cloudflare Worker with `data.id: "3f2b8c1e-5d47-4a90-b6e2-9c0d1f7a8e35"`
 3. Worker verifies signature ✓
 4. Worker triggers GitHub Action ✓
-5. GitHub Action finds branch `automation-12345` ✓
+5. GitHub Action finds branch `3f2b8c1e-5d47-4a90-b6e2-9c0d1f7a8e35` ✓
 6. Branch deleted ✓
 7. Workflow completes successfully ✓
 
 #### Failed Test (Branch Not Found)
 
-1. Automation creates branch (e.g., `automation-12345`)
-2. Webhook sent with different `id` (e.g., `id: "different-id"`)
+1. Automation creates branch (e.g., `3f2b8c1e-5d47-4a90-b6e2-9c0d1f7a8e35`)
+2. Webhook sent with different `data.id` (e.g., `data.id: "a81d4c70-92be-4f13-8c5a-6e07b2d9f146"`)
 3. Worker verifies signature ✓
 4. Worker triggers GitHub Action ✓
-5. GitHub Action looks for branch `different-id` ✗
+5. GitHub Action looks for branch `a81d4c70-92be-4f13-8c5a-6e07b2d9f146` ✗
 6. Branch not found → Workflow fails ✗
 
 ### Webhook Payload Structure
 
-The webhook from Qlik Cloud should include an `id` field in the body. Example:
+The webhook from Qlik Cloud includes the automation run ID in `data.id`. Shortened example:
 
 ```json
 {
-  "type": "automation.finished",
-  "id": "automation-12345",
-  "timestamp": "2024-01-01T12:00:00Z",
+  "type": "com.qlik.v1.automation.run.ended",
+  "id": "b7e0f5d2-1c3a-4e68-9f04-52d8a6c1e793",
+  "time": "2026-01-01T12:00:00.000Z",
   "data": {
-    "automationId": "automation-12345",
-    "status": "completed"
+    "id": "3f2b8c1e-5d47-4a90-b6e2-9c0d1f7a8e35",
+    "automation": {
+      "id": "c5d9e3a4-7f28-4b61-a0d7-18e6f4b2c950"
+    }
   }
 }
 ```
 
-The GitHub Action will look for a branch named `automation-12345` (the value of the `id` field).
+The GitHub Action will look for a branch named `3f2b8c1e-5d47-4a90-b6e2-9c0d1f7a8e35` (the value of `data.id`).
+
 ### Monitoring
 
 - **Cloudflare Worker Logs**: Available in Cloudflare Dashboard
