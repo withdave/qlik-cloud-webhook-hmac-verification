@@ -21,6 +21,7 @@ jobs:
         env:
           # Passed via env rather than pasted into the script, so quotes in the payload can't break or inject into the shell.
           PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
         run: |
           # Extract data.id from the webhook body (automation run id)
           ID=$(echo "$PAYLOAD" | jq -r '.body.data.id // empty')
@@ -29,9 +30,14 @@ jobs:
             echo "$PAYLOAD" | jq '.'
             exit 1
           fi
-          # The ID becomes a branch name in later steps, so only allow plain ID characters.
-          if ! [[ "$ID" =~ ^[A-Za-z0-9_-]+$ ]]; then
-            echo "Error: data.id contains unexpected characters"
+          # The ID names the branch that is deleted later, so only allow a Qlik automation run ID (a lowercase UUID).
+          if ! [[ "$ID" =~ ^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$ ]]; then
+            echo "Error: data.id is not an automation run ID (expected a lowercase UUID)"
+            exit 1
+          fi
+          # Never delete the default branch, whatever it is called. Stop if its name is unknown.
+          if [ -z "$DEFAULT_BRANCH" ] || [ "$ID" = "$DEFAULT_BRANCH" ]; then
+            echo "Error: data.id matches the default branch, or the default branch is unknown"
             exit 1
           fi
           echo "id=$ID" >> $GITHUB_OUTPUT
@@ -49,7 +55,9 @@ jobs:
         run: |
           echo "Checking for branch: $BRANCH_NAME"
           
-          if git ls-remote --heads origin "$BRANCH_NAME" | grep -q "$BRANCH_NAME"; then
+          # ls-remote also matches refs that only end with the pattern, so compare the full ref name.
+          REFS=$(git ls-remote origin "refs/heads/$BRANCH_NAME")
+          if cut -f2 <<< "$REFS" | grep -Fxq "refs/heads/$BRANCH_NAME"; then
             echo "Branch '$BRANCH_NAME' exists ✓"
             echo "exists=true" >> $GITHUB_OUTPUT
           else
@@ -68,7 +76,7 @@ jobs:
           git branch -D "$BRANCH_NAME" 2>/dev/null || true
           
           # Delete remote branch
-          git push origin --delete "$BRANCH_NAME" || {
+          git push origin --delete "refs/heads/$BRANCH_NAME" || {
             echo "Warning: Failed to delete remote branch (may already be deleted)"
           }
           
